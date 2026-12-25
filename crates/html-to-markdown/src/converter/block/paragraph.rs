@@ -37,6 +37,7 @@ pub fn handle(
         && !output.is_empty()
         && !output.ends_with("* ")
         && !output.ends_with("- ")
+        && !output.ends_with("+ ")
         && !output.ends_with(". ");
 
     let after_code_block = output.ends_with("```\n");
@@ -115,14 +116,17 @@ fn add_list_continuation_indent(
     output: &mut String,
     list_depth: usize,
     needs_space: bool,
-    _options: &ConversionOptions,
+    options: &ConversionOptions,
 ) {
+    // ~keep An enclosing <div> may have indented this line already.
+    let line_start = output.rfind('\n').map_or(0, |pos| pos + 1);
+    if output[line_start..].trim().is_empty() {
+        output.truncate(line_start);
+    }
     if needs_space && !output.ends_with(' ') && !output.ends_with('\n') {
         output.push(' ');
     }
-    for _ in 0..(4 * list_depth) {
-        output.push(' ');
-    }
+    output.push_str(&crate::converter::list::utils::item_content_indent(list_depth, options));
 }
 
 /// Check if an element is empty (has no text content).
