@@ -61,6 +61,7 @@ pub fn handle(
         && !output.is_empty()
         && !output.ends_with("* ")
         && !output.ends_with("- ")
+        && !output.ends_with("+ ")
         && !output.ends_with(". ");
 
     let needs_leading_sep = !ctx.in_table_cell

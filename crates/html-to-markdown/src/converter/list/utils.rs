@@ -156,6 +156,207 @@ pub fn add_list_continuation_indent(
     }
 }
 
+/// Indentation that keeps a block inside the list item at `list_depth`.
+///
+/// A list marker sits at `(list_depth - 1)` indent widths and its content starts 2 to 4
+/// columns later (`- `, `1. `, `10. `). Four columns past the marker is enough to stay in
+/// the item, and never 4 or more past its content, which Markdown reads as a code block.
+pub fn item_content_indent(list_depth: usize, options: &ConversionOptions) -> String {
+    if list_depth == 0 {
+        return String::new();
+    }
+    let marker_width = match options.list_indent_type {
+        ListIndentType::Tabs => 4,
+        ListIndentType::Spaces => options.list_indent_width,
+    };
+    " ".repeat((list_depth - 1) * marker_width + 4)
+}
+
+/// Whether a fence indented by [`item_content_indent`] would be read as a fence at the end of
+/// `output`, inside a list item.
+///
+/// Some content of an item is written at the left margin or with less indentation than its
+/// marker needs, and ends the list. Some elements render into a buffer of their own, where the
+/// marker is out of reach. The indented fence would then be code itself.
+///
+/// Reads the lines since the last outermost marker the way Markdown does, keeping the content
+/// columns of the items that are still open.
+pub fn is_list_item_open(output: &str, list_depth: usize, options: &ConversionOptions) -> bool {
+    let output = output.trim_end();
+    // ~keep Start at a marker that begins a block. Right below text it may be text itself.
+    let is_start = |&pos: &usize| {
+        let first_line = output[pos..].lines().next().unwrap_or_default();
+        (pos == 0 || output[..pos].ends_with("\n\n")) && list_marker(first_line, options).is_some()
+    };
+    let Some(start) = output
+        .rmatch_indices('\n')
+        .map(|(pos, _)| pos + 1)
+        .chain(std::iter::once(0))
+        .find(is_start)
+    else {
+        return false;
+    };
+
+    let mut items: Vec<usize> = Vec::new();
+    let mut fence = None;
+    let mut previous = LineKind::Blank;
+    let mut lines = output[start..].lines().peekable();
+    while let Some(line) = lines.next() {
+        let mut text = line.trim_start();
+        if text.is_empty() {
+            // ~keep An item may not start with a blank line after its marker line.
+            if previous == LineKind::EmptyMarker {
+                items.pop();
+            }
+            previous = LineKind::Blank;
+            continue;
+        }
+        let mut column: usize = line[..line.len() - text.len()]
+            .chars()
+            .map(|c| if c == '\t' { 4 } else { 1 })
+            .sum();
+        let open_items = items.iter().take_while(|&&content| content <= column).count();
+
+        if let Some(marker) = fence {
+            if open_items == items.len() {
+                if text.starts_with(marker) {
+                    fence = None;
+                }
+                previous = LineKind::Block;
+                continue;
+            }
+            fence = None;
+        }
+
+        let mut kind = LineKind::of(text);
+        let mut marker = list_marker(text, options);
+        let item_ended = open_items < items.len();
+        if item_ended {
+            if previous == LineKind::Paragraph && kind == LineKind::Paragraph && marker.is_none() {
+                continue;
+            }
+            items.truncate(open_items);
+        }
+        // ~keep Four columns past the content is code, or more of the paragraph above it.
+        let is_indented = column - items.last().copied().unwrap_or(0) >= 4;
+        if previous == LineKind::Paragraph && !item_ended {
+            // ~keep Only a non-empty item, numbered 1 if at all, can interrupt a paragraph. The
+            // ~keep last line is exempt: the code block puts a blank line above an empty marker.
+            marker = marker.filter(|marker| {
+                if marker.is_empty {
+                    lines.peek().is_none()
+                } else {
+                    marker.can_interrupt
+                }
+            });
+            if is_indented {
+                kind = LineKind::Paragraph;
+            }
+        } else if is_indented {
+            kind = LineKind::Block;
+        } else if previous == LineKind::Table && !item_ended && kind == LineKind::Paragraph {
+            kind = LineKind::Table;
+        }
+
+        while let Some(found) = marker {
+            if column - items.last().copied().unwrap_or(0) >= 4 {
+                break;
+            }
+            column += found.width;
+            items.push(column);
+            if found.is_empty {
+                kind = LineKind::EmptyMarker;
+                break;
+            }
+            text = &text[found.width..];
+            // ~keep More than four spaces after a marker make the rest of the line code.
+            kind = if text.starts_with(' ') {
+                LineKind::Block
+            } else {
+                LineKind::of(text)
+            };
+            marker = list_marker(text, options);
+        }
+        if text.starts_with("```") {
+            fence = Some("```");
+        } else if text.starts_with("~~~") {
+            fence = Some("~~~");
+        }
+        previous = kind;
+    }
+
+    let indent = item_content_indent(list_depth, options).len();
+    items
+        .iter()
+        .rfind(|&&content| content <= indent)
+        .is_some_and(|content| indent - content < 4)
+}
+
+/// What a line is to the lines after it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineKind {
+    Blank,
+    /// Text that the next line continues, wherever that line starts.
+    Paragraph,
+    Table,
+    /// A list marker with nothing after it.
+    EmptyMarker,
+    Block,
+}
+
+impl LineKind {
+    fn of(text: &str) -> Self {
+        if text.starts_with('|') {
+            Self::Table
+        } else if ["#", ">", "```", "~~~", "---"]
+            .iter()
+            .any(|start| text.starts_with(start))
+        {
+            Self::Block
+        } else {
+            Self::Paragraph
+        }
+    }
+}
+
+struct ListMarker {
+    /// Columns from the marker to the content after it.
+    width: usize,
+    is_empty: bool,
+    can_interrupt: bool,
+}
+
+/// The list marker a line without indentation starts with.
+fn list_marker(line: &str, options: &ConversionOptions) -> Option<ListMarker> {
+    let marker = line.split(' ').next().unwrap_or_default();
+    let can_interrupt = if let Some(number) = marker.strip_suffix('.') {
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        number == "1"
+    } else {
+        let mut chars = marker.chars();
+        if !matches!((chars.next(), chars.next()), (Some(c), None) if c == '*' || options.bullets.contains(c)) {
+            return None;
+        }
+        true
+    };
+    let rest = &line[marker.len()..];
+    let spaces = rest.len() - rest.trim_start_matches(' ').len();
+    Some(ListMarker {
+        width: marker.len() + if spaces > 4 { 1 } else { spaces.max(1) },
+        is_empty: rest.trim().is_empty(),
+        can_interrupt,
+    })
+}
+
+/// Check if the last line of the output holds nothing but a list marker, so the next block
+/// is the first content of its list item.
+pub fn ends_with_bare_list_marker(output: &str, options: &ConversionOptions) -> bool {
+    let line = output[output.rfind('\n').map_or(0, |pos| pos + 1)..].trim();
+    list_marker(line, options).is_some_and(|marker| marker.is_empty)
+}
+
 /// Calculate the indentation string for list continuations based on depth and options.
 pub fn continuation_indent_string(list_depth: usize, options: &ConversionOptions) -> Option<String> {
     let indent_level = calculate_list_continuation_indent(list_depth);

@@ -350,6 +350,12 @@ pub fn scan(html: &str, options: &ConversionOptions) -> Result<ScanOutput, BailR
                     return Err(BailReason::Classifier);
                 }
 
+                // ~keep A code block in a list item has to be indented to the item's content.
+                // ~keep Tier-1 does not indent list continuations; leave it to Tier-2.
+                if matches!(spec.kind, TagKind::Pre) && state.list_depth > 0 && !state.in_table_cell() {
+                    return Err(BailReason::Classifier);
+                }
+
                 let close = parse::find_tag_close(bytes, name_end).ok_or(BailReason::LiteralLt { offset: pos })?;
 
                 let attrs_end = if close.1 { close.0.saturating_sub(1) } else { close.0 };

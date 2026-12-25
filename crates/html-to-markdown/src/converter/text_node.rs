@@ -245,8 +245,8 @@ pub fn process_text_node(
     #[cfg(not(feature = "visitor"))]
     let final_text = processed_text;
 
-    if ctx.in_list_item && final_text.contains("\n\n") {
-        let indent = " ".repeat(4 * ctx.list_depth);
+    if ctx.in_list_item && !ctx.in_code && final_text.contains("\n\n") {
+        let indent = crate::converter::list::utils::item_content_indent(ctx.list_depth, options);
         let mut first = true;
         for part in final_text.split("\n\n") {
             if !first {

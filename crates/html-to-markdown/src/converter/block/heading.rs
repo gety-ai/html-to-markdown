@@ -269,15 +269,11 @@ pub fn push_heading(output: &mut String, ctx: &Context, options: &ConversionOpti
 }
 
 /// Get continuation indent string for list items.
-fn continuation_indent_string(list_depth: usize, _options: &ConversionOptions) -> Option<String> {
+fn continuation_indent_string(list_depth: usize, options: &ConversionOptions) -> Option<String> {
     if list_depth == 0 {
         return None;
     }
-    let mut indent = String::new();
-    for _ in 0..(4 * list_depth) {
-        indent.push(' ');
-    }
-    Some(indent)
+    Some(crate::converter::list::utils::item_content_indent(list_depth, options))
 }
 
 /// Process heading with visitor callback if available.

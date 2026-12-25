@@ -9,9 +9,10 @@
 
 use crate::converter::Context;
 use crate::converter::dom_context::DomContext;
+use crate::converter::list::utils::{ends_with_bare_list_marker, is_list_item_open, item_content_indent};
 use crate::converter::main::walk_node;
 use crate::converter::text::dedent_code_block;
-use crate::options::ConversionOptions;
+use crate::options::{CodeBlockStyle, ConversionOptions};
 
 #[cfg(feature = "visitor")]
 use crate::converter::utility::serialization::serialize_node;
@@ -360,6 +361,9 @@ fn format_inline_code(content: &str, output: &mut String) {
 /// - Indented style (4-space indentation)
 /// - Fenced style with backticks (```language)
 /// - Fenced style with tildes (~~~language)
+///
+/// Inside an open list item the whole block is indented to the item's content. At the left margin it
+/// would end the list, and Markdown would read the indented rest of the item as code.
 fn format_code_block(
     content: &str,
     language: Option<&str>,
@@ -367,57 +371,67 @@ fn format_code_block(
     options: &ConversionOptions,
     ctx: &Context,
 ) {
-    match options.code_block_style {
-        crate::options::CodeBlockStyle::Indented => {
-            if !ctx.convert_as_inline && !output.is_empty() && !output.ends_with("\n\n") {
-                if output.ends_with('\n') {
-                    output.push('\n');
-                } else {
-                    output.push_str("\n\n");
-                }
+    let in_open_item = ctx.in_list_item
+        && !ctx.in_table_cell
+        && !ctx.convert_as_inline
+        && is_list_item_open(output, ctx.list_depth, options);
+    let indent = if in_open_item {
+        item_content_indent(ctx.list_depth, options)
+    } else {
+        String::new()
+    };
+
+    if !ctx.convert_as_inline && !output.is_empty() {
+        if !indent.is_empty() && ends_with_bare_list_marker(output, options) {
+            start_item_with_block(output);
+        } else {
+            if !indent.is_empty() {
+                output.truncate(output.trim_end_matches([' ', '\t']).len());
             }
-
-            let indented = content
-                .lines()
-                .map(|line| {
-                    if line.is_empty() {
-                        String::new()
-                    } else {
-                        format!("    {line}")
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            output.push_str(&indented);
-
-            output.push_str("\n\n");
-        }
-        crate::options::CodeBlockStyle::Backticks | crate::options::CodeBlockStyle::Tildes => {
-            if !ctx.convert_as_inline && !output.is_empty() && !output.ends_with("\n\n") {
-                if output.ends_with('\n') {
-                    output.push('\n');
-                } else {
-                    output.push_str("\n\n");
-                }
+            if !output.ends_with("\n\n") {
+                output.push_str(if output.ends_with('\n') { "\n" } else { "\n\n" });
             }
-
-            let fence = if options.code_block_style == crate::options::CodeBlockStyle::Backticks {
-                "```"
-            } else {
-                "~~~"
-            };
-
-            output.push_str(fence);
-            if let Some(lang) = language {
-                output.push_str(lang);
-            } else if !options.code_language.is_empty() {
-                output.push_str(&options.code_language);
-            }
-            output.push('\n');
-            output.push_str(content.trim_end_matches('\n'));
-            output.push('\n');
-            output.push_str(fence);
-            output.push_str("\n\n");
         }
     }
+
+    let mut push_line = |prefix: &str, line: &str| {
+        if !line.is_empty() {
+            output.push_str(&indent);
+            output.push_str(prefix);
+            output.push_str(line);
+        }
+        output.push('\n');
+    };
+
+    let fence = match options.code_block_style {
+        CodeBlockStyle::Indented => {
+            for line in content.lines() {
+                push_line("    ", line);
+            }
+            output.push('\n');
+            return;
+        }
+        CodeBlockStyle::Backticks => "```",
+        CodeBlockStyle::Tildes => "~~~",
+    };
+
+    push_line("", &format!("{fence}{}", language.unwrap_or(&options.code_language)));
+    for line in content.trim_end_matches('\n').split('\n') {
+        push_line("", line);
+    }
+    push_line("", fence);
+    output.push('\n');
+}
+
+/// Put the first block of a list item on the line after its marker.
+///
+/// A blank line there would end the item. The marker line is then empty, and an empty item
+/// cannot follow a paragraph line directly, so it needs a blank line before it instead.
+fn start_item_with_block(output: &mut String) {
+    output.truncate(output.trim_end_matches([' ', '\t']).len());
+    let marker_line = output.rfind('\n').map_or(0, |pos| pos + 1);
+    if marker_line > 0 && !output[..marker_line].ends_with("\n\n") {
+        output.insert(marker_line, '\n');
+    }
+    output.push('\n');
 }

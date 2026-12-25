@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Code blocks inside list items are indented with their item. They used to be written at the left margin,
+  which ended the list, so Markdown showed the item's next paragraph as code. Blank lines inside such code
+  blocks no longer change the indentation of the code.
+- Blocks in nested list items are no longer indented so far that Markdown reads them as code.
+
 ## [3.8.3] - 2026-07-09
 
 ### Fixed
